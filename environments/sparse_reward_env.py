@@ -94,3 +94,105 @@ def make_sparse_mountain_car(render_mode=None):
     """
     env = gym.make('MountainCar-v0', render_mode=render_mode)
     return SparseRewardWrapper(env, success_reward=100.0, use_threshold=False)
+
+
+class ShapedRewardWrapper(gym.Wrapper):
+    """
+    Reward shaping wrapper that provides intermediate feedback while maintaining
+    sparse-reward characteristics. Provides small rewards for progress toward goal.
+    
+    This is useful for environments where truly sparse rewards make learning too difficult,
+    but we still want to test algorithms on challenging reward structures.
+    """
+    
+    def __init__(self, env, success_reward=100.0, shaping_strength=0.1, use_threshold=False, threshold=195.0):
+        super().__init__(env)
+        self.success_reward = success_reward
+        self.shaping_strength = shaping_strength  # How much shaping to apply (0.0 = no shaping, 1.0 = full original)
+        self.use_threshold = use_threshold
+        self.threshold = threshold
+        self.episode_return = 0.0
+        self.episode_length = 0
+        self.best_position = -np.inf  # Track best position reached (for MountainCar)
+        
+    def reset(self, **kwargs):
+        """Reset environment and episode tracking."""
+        obs, info = self.env.reset(**kwargs)
+        self.episode_return = 0.0
+        self.episode_length = 0
+        self.best_position = obs[0] if len(obs) >= 1 else -np.inf
+        return obs, info
+    
+    def step(self, action):
+        """Take step and return shaped reward."""
+        obs, reward, terminated, truncated, info = self.env.step(action)
+        
+        self.episode_return += reward
+        self.episode_length += 1
+        done = terminated or truncated
+        
+        # Determine shaped reward
+        shaped_reward = 0.0
+        
+        # For MountainCar: reward progress toward goal
+        if hasattr(self.env, 'unwrapped') and 'MountainCar' in str(type(self.env.unwrapped)):
+            # MountainCar: position is obs[0], goal is at 0.5
+            current_position = obs[0]
+            
+            # Small reward for reaching new highest position
+            if current_position > self.best_position:
+                progress = current_position - self.best_position
+                shaped_reward = self.shaping_strength * progress * 10  # Scale progress
+                self.best_position = current_position
+            else:
+                # Very small reward for maintaining position (prevents pure exploration penalty)
+                shaped_reward = self.shaping_strength * 0.01
+        
+        # For CartPole: small reward for each step (maintains balance)
+        elif hasattr(self.env, 'unwrapped') and 'CartPole' in str(type(self.env.unwrapped)):
+            # Small reward for each step (maintaining balance)
+            shaped_reward = self.shaping_strength * 0.1
+        
+        # Terminal reward (much larger)
+        if done:
+            if self.use_threshold:
+                success = self.episode_return >= self.threshold
+            else:
+                success = terminated and not truncated
+            
+            if success:
+                shaped_reward += self.success_reward
+            # No penalty for failure (sparse reward philosophy)
+        
+        return obs, shaped_reward, terminated, truncated, info
+
+
+def make_shaped_mountain_car(render_mode=None, shaping_strength=0.1):
+    """
+    Create a reward-shaped MountainCar environment.
+    
+    Reward structure:
+    - Small reward for progress (reaching higher positions)
+    - Large reward (100) upon reaching the goal
+    - Still sparse but with helpful guidance
+    
+    Args:
+        shaping_strength: How much shaping to apply (0.0 = fully sparse, 1.0 = more guidance)
+    """
+    env = gym.make('MountainCar-v0', render_mode=render_mode)
+    return ShapedRewardWrapper(env, success_reward=100.0, shaping_strength=shaping_strength, use_threshold=False)
+
+
+def make_shaped_cartpole(render_mode=None, shaping_strength=0.1):
+    """
+    Create a reward-shaped CartPole environment.
+    
+    Reward structure:
+    - Small reward for each step (maintaining balance)
+    - Large reward (100) if episode lasts 200+ steps
+    
+    Args:
+        shaping_strength: How much shaping to apply (0.0 = fully sparse, 1.0 = more guidance)
+    """
+    env = gym.make('CartPole-v1', render_mode=render_mode)
+    return ShapedRewardWrapper(env, success_reward=100.0, shaping_strength=shaping_strength, use_threshold=True, threshold=195.0)
